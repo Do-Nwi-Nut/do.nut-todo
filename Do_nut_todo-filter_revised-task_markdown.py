@@ -1661,7 +1661,15 @@ class Side(QFrame):
         super().leaveEvent(e)
     def edit(s, k, v):
         if not s.x: return
-        s.x[k] = [a.strip() for a in v.split(",") if a.strip()] if k == "tags" else v; s.w._edt.start(); s.w.refresh(True)
+        s.x[k] = [a.strip() for a in v.split(",") if a.strip()] if k == "tags" else v; s.w._edt.start()
+        if k == "name":
+            ch = s.w.apply_name_meta(s.x, v)
+            if ch:
+                c = s.cb["prio"]; c.setCurrentIndex(max(c.findData(s.x["prio"]), 0))
+                b = s.db["due"]; b.setText(s.x["due"] or s.w.L["none"])
+                b.setStyleSheet("text-align:left;padding:5px 8px" + (";color:#ef4444;font-weight:600" if s.w.overdue(s.x) else ""))
+                s.w._qt.start(); return
+        s.w.refresh(True)
         if k == "memo" and s.w.stack.currentIndex() == 0:
             tid = s.x["id"]; dc, tc = md_chk_count(v)
             old = s.w.tprog.get(tid, ""); sub = " ".join(p for p in old.split("  ") if p.startswith("↳"))
@@ -2647,12 +2655,53 @@ class Win(QMainWindow):
         if delta > 0 and max(idxs) == len(act) - 1: return
         k = (min(idxs) - 1) if delta < 0 else (max(idxs) + 2)
         s.move_tasks(ids, k)
+    def parse_name_meta(s, text):
+        """작업명에서 날짜(마감일)와 *중요도 추출 (원문 텍스트는 유지)"""
+        if not text: return None, None
+        td = date.today(); due = None; prio = None
+        m = re.search(r"(?<!\d)(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?!\d)", text)
+        if m:
+            try: due = date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
+            except Exception: pass
+        if not due:
+            m = re.search(r"(?<![\w.])(\d{1,2})[./](\d{1,2})(?![\w.])", text)
+            if m:
+                try: due = date(td.year, int(m.group(1)), int(m.group(2))).isoformat()
+                except Exception: pass
+        if not due:
+            m = re.search(r"(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})\s*일", text)
+            if m:
+                try: due = date(td.year, int(m.group(1)), int(m.group(2))).isoformat()
+                except Exception: pass
+        if not due:
+            for kw, off in (("모레", 2), ("내일", 1), ("tomorrow", 1), ("明日", 1), ("오늘", 0), ("today", 0), ("今日", 0)):
+                if re.search(rf"(?<!\w){kw}(?:까지|에)?(?!\w)", text, re.IGNORECASE):
+                    due = (td + timedelta(off)).isoformat(); break
+        lbs = s.LB("prio")
+        pmap = {s.lname("prio", l["id"]).replace(" ", "").lower(): l["id"] for l in lbs}
+        for idx, l in enumerate(lbs, 1): pmap[str(idx)] = l["id"]
+        if lbs:
+            pmap.setdefault("긴급", lbs[0]["id"]); pmap.setdefault("최우선", lbs[0]["id"])
+            if len(lbs) > 1: pmap.setdefault("중요", lbs[1]["id"])
+        for pm in re.finditer(r"\*([^\s]+)", text):
+            key = pm.group(1).replace(" ", "").lower()
+            if key in pmap: prio = pmap[key]; break
+        return due, prio
+    def apply_name_meta(s, x, text):
+        due, prio = s.parse_name_meta(text); changed = False
+        if due and x.get("due") != due: x["due"] = due; changed = True
+        if prio and x.get("prio") != prio: x["prio"] = prio; changed = True
+        return changed
     def quick_add(s):
         raw = s.quick.text().strip()
         if not raw: return
-        tags = list(s.d["ui"].get("tagf") or []); prio = s.ldef("prio"); due = ""; words = []; td = date.today()
-        pmap = {s.lname("prio", l["id"]).replace(" ", "").lower(): l["id"] for l in s.LB("prio")}
-        for idx, l in enumerate(s.LB("prio"), 1): pmap[str(idx)] = l["id"]
+        tags = list(s.d["ui"].get("tagf") or []); prio = None; due = None; words = []; td = date.today()
+        lbs = s.LB("prio")
+        pmap = {s.lname("prio", l["id"]).replace(" ", "").lower(): l["id"] for l in lbs}
+        for idx, l in enumerate(lbs, 1): pmap[str(idx)] = l["id"]
+        if lbs:
+            pmap.setdefault("긴급", lbs[0]["id"]); pmap.setdefault("최우선", lbs[0]["id"])
+            if len(lbs) > 1: pmap.setdefault("중요", lbs[1]["id"])
         for tok in raw.split():
             if tok.startswith("#") and len(tok) > 1:
                 tg = tok[1:]
@@ -2672,6 +2721,9 @@ class Win(QMainWindow):
             else:
                 words.append(tok)
         name = " ".join(words).strip() or raw
+        ndue, nprio = s.parse_name_meta(name)
+        due = due or ndue or ""
+        prio = prio or nprio or s.ldef("prio")
         s.quick.clear()
         s.add(name=name, tags=tags, prio=prio, due=due)
     def cmd_palette(s):
@@ -2915,9 +2967,14 @@ class Win(QMainWindow):
         x = s.T(it.data(Qt.ItemDataRole.UserRole))
         if not x: return
         s.push_undo()
-        if it.column() == 1: x["name"] = it.text()
+        ch = False
+        if it.column() == 1:
+            x["name"] = it.text()
+            ch = s.apply_name_meta(x, x["name"])
         else: x["tags"] = [a.strip() for a in it.text().split(",") if a.strip()]
-        s.save(); s.views()
+        s.save()
+        if ch: QTimer.singleShot(0, s.refresh)
+        else: s.views()
         if s.side.x is x: s.side.show_(x)
     def setf(s, x, k, i):
         if i is None: return
