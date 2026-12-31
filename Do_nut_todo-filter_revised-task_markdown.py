@@ -12,7 +12,7 @@
       타임라인: 시작·종료·마감·완료 '사건'을 시간 순으로 보여주는 세로 이벤트 흐름(오늘 기준선, 월/날짜 묶음, 종류별 켜기/끄기)
 추가: 설정 > 테마 드롭다운(기본 테마 + 내장 테마 23종) / 현재 색상을 사용자 테마로 저장·삭제 (설정 파일의 ui.usrthemes 에 저장)
 추가: 하위 작업(작업을 다른 작업 위로 드래그 = 하위 작업 등록 / 우클릭·편집창의 '하위 작업 추가' / 간트차트에서 상위 작업 클릭 = 펼치기·접기 / 전체 펼치기·전체 닫기)"""
-import sys, os, json, re, uuid, time, calendar, math
+import sys, os, json, re, uuid, time, calendar, math, shutil
 from datetime import date, timedelta
 from PyQt6.QtCore import Qt, QSize, QRect, QEvent, QTimer, QRectF, QPointF, QPropertyAnimation, QEasingCurve, QLocale, QItemSelectionModel, pyqtSignal, pyqtProperty, QObject, QByteArray, QMimeData, QModelIndex, QUrl, QPoint, QDate
 from PyQt6.QtGui import (QColor, QPainter, QFont, QPen, QFontMetrics, QPixmap, QIcon, QShortcut, QKeySequence, QCursor, QPalette, QDesktopServices,
@@ -334,11 +334,14 @@ def read_json(p):
     except Exception:
         return None
 def write_json(p, obj):
-    """임시 파일에 먼저 쓴 뒤 교체 (저장 도중 꺼져도 기존 파일이 깨지지 않음)"""
+    """임시 파일에 먼저 쓴 뒤 교체 (저장 도중 꺼져도 기존 파일이 깨지지 않음, 직전 파일은 .bak 보관)"""
     p = os.path.abspath(p); d = os.path.dirname(p)
     if d: os.makedirs(d, exist_ok=True)
     tmp = p + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh: json.dump(obj, fh, ensure_ascii=False, indent=1)
+    if os.path.exists(p):
+        try: shutil.copy2(p, p + ".bak")
+        except Exception: pass
     os.replace(tmp, p)
 def same_path(a, b): return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 def load_paths():
@@ -1747,20 +1750,22 @@ class TrashView(QWidget):
         t = s.tb; return [t.item(r, 0).data(Qt.ItemDataRole.UserRole) for r in sorted({i.row() for i in t.selectionModel().selectedRows()}) if t.item(r, 0)]
     def fill(s):
         w = s.w; L = w.L; th = w.d["theme"]; t = s.tb; prev = set(s.sel()); xs = w.trash_vis(); fn = {f["id"]: f["name"] for f in w.d["folders"]}
-        t.blockSignals(True); t.clearSelection(); t.setRowCount(len(xs))
-        for r, x in enumerate(xs):
-            fid = x.get("folder", "") if x.get("folder", "") in fn else ""
-            try: dt = time.strftime("%Y-%m-%d %H:%M", time.localtime(x.get("deleted_at") or 0))
-            except Exception: dt = L["none"]
-            cells = ((x["name"] or L["none"], None), (fn.get(fid, L["allf"]), w.ficon_of(fid)), (w.lname("prio", x["prio"]), w.lcol("prio", x["prio"])), (w.lname("status", x["status"]), w.lcol("status", x["status"])), (dt, None))
-            for c, (txt, ex) in enumerate(cells):
-                it = QTableWidgetItem(txt); it.setData(Qt.ItemDataRole.UserRole, x["id"])
-                if isinstance(ex, QIcon): it.setIcon(ex)
-                elif ex: it.setForeground(QColor(ex))
-                if c == 0 and x["memo"].strip(): it.setToolTip(x["memo"].strip()[:500])
-                t.setItem(r, c, it)
-            if x["id"] in prev: t.selectionModel().select(t.model().index(r, 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
-        t.blockSignals(False); n = len(w.d["trash"]); s.cnt.setText(L["nsel"].format(n=n) if n else "")
+        t.setUpdatesEnabled(False); t.blockSignals(True); t.clearSelection(); t.setRowCount(len(xs))
+        try:
+            for r, x in enumerate(xs):
+                fid = x.get("folder", "") if x.get("folder", "") in fn else ""
+                try: dt = time.strftime("%Y-%m-%d %H:%M", time.localtime(x.get("deleted_at") or 0))
+                except Exception: dt = L["none"]
+                cells = ((x["name"] or L["none"], None), (fn.get(fid, L["allf"]), w.ficon_of(fid)), (w.lname("prio", x["prio"]), w.lcol("prio", x["prio"])), (w.lname("status", x["status"]), w.lcol("status", x["status"])), (dt, None))
+                for c, (txt, ex) in enumerate(cells):
+                    it = QTableWidgetItem(txt); it.setData(Qt.ItemDataRole.UserRole, x["id"])
+                    if isinstance(ex, QIcon): it.setIcon(ex)
+                    elif ex: it.setForeground(QColor(ex))
+                    if c == 0 and x["memo"].strip(): it.setToolTip(x["memo"].strip()[:500])
+                    t.setItem(r, c, it)
+                if x["id"] in prev: t.selectionModel().select(t.model().index(r, 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
+        finally:
+            t.blockSignals(False); t.setUpdatesEnabled(True); n = len(w.d["trash"]); s.cnt.setText(L["nsel"].format(n=n) if n else "")
         s.emp.setText(L["empty2"] if n else L["tempty"]); s.emp.setVisible(not xs); t.setVisible(bool(xs)); s.upd()
     def upd(s):
         on = bool(s.sel()); s.br.setEnabled(on); s.bp.setEnabled(on); s.be.setEnabled(bool(s.w.d["trash"]))
@@ -1995,7 +2000,7 @@ class Win(QMainWindow):
             5: lambda w, t: (t["start"] == "", t["start"]), 6: lambda w, t: nat(",".join(t["tags"])), 7: lambda w, t: w.ckey(t)}
     def __init__(s):
         super().__init__(); s.d = dict(tasks=[], folders=[], trash=[], lang="ko", theme=json.loads(json.dumps(DT)), ui=dict(sort=[0, 1], tab=0, size=[1280, 760], folder="", fold=False, tagf=[], tagand=False, allicon="", trashicon="", rowh=DEFROWH, flt={}), labels=norm_labels(None, DT)); s.dsel = set(); s.loading = False; s.q = ""; s.cal = date.today().replace(day=1)
-        s.keep = set(); s.rowtint = {}; s.tmeta = {}; s._rhb = False; s._id_map = None; s._dirty_views = set(); s._sep_del = None   # keep: 방금 추가/붙여넣은 작업(열 필터에 가려지지 않게) / rowtint: 행 → 색 / _rhb: 행 높이 동기화 중
+        s.keep = set(); s.rowtint = {}; s.tmeta = {}; s._rhb = False; s._id_map = None; s._dirty_views = set(); s._sep_del = None; s._undo = []; s._save_err_shown = False   # keep: 방금 추가/붙여넣은 작업(열 필터에 가려지지 않게) / rowtint: 행 → 색 / _rhb: 행 높이 동기화 중
         s._rhs = QTimer(s); s._rhs.setSingleShot(True); s._rhs.setInterval(400); s._rhs.timeout.connect(s.save)   # 행 높이 드래그 후 저장 (지연)
         s._edt = QTimer(s); s._edt.setSingleShot(True); s._edt.setInterval(400); s._edt.timeout.connect(s.save)   # 사이드바 편집 지연 저장
         s._qt = QTimer(s); s._qt.setSingleShot(True); s._qt.setInterval(180); s._qt.timeout.connect(s.refresh)   # 검색어 입력 디바운스
@@ -2017,8 +2022,32 @@ class Win(QMainWindow):
         try:
             if same_path(s.P["settings"], s.P["data"]): write_json(s.P["data"], dict(st, **dt))
             else: write_json(s.P["settings"], st); write_json(s.P["data"], dt)
-        except Exception:
+            s._save_err_shown = False
+        except Exception as ex:
             if strict: raise
+            if not getattr(s, "_save_err_shown", False):
+                s._save_err_shown = True
+                try: QMessageBox.warning(s, s.L.get("err", "Error"), f"{s.L.get('badpath', 'Save failed')}\n({ex})")
+                except Exception: pass
+    def push_undo(s):
+        """실행 취소(Ctrl+Z)용 스냅샷 저장 (최대 25개)"""
+        try:
+            snap = json.loads(json.dumps(dict(tasks=s.d["tasks"], folders=s.d["folders"], trash=s.d["trash"]), ensure_ascii=False))
+            s._undo.append(snap)
+            if len(s._undo) > 25: del s._undo[:-25]
+        except Exception:
+            pass
+    def undo(s):
+        """직전 작업 상태로 되돌리기 (Ctrl+Z)"""
+        if not s._undo: return
+        snap = s._undo.pop()
+        s.d["tasks"] = snap["tasks"]; s.d["folders"] = snap["folders"]; s.d["trash"] = snap["trash"]
+        s._reindex(); s.fix_parents()
+        if s.side.x:
+            cur = s.T(s.side.x["id"])
+            if cur: s.side.show_(cur)
+            else: s.side.close_()
+        s.save(); s.fp.reload(); s.refresh()
     def load_set(s, j):
         j = j if isinstance(j, dict) else {}
         if j.get("lang") in TR: s.d["lang"] = j["lang"]
@@ -2285,6 +2314,7 @@ class Win(QMainWindow):
         s.grp.idClicked.connect(s.switch); top.addStretch()
         s.search = QLineEdit(s.q); s.search.setPlaceholderText(L["search"]); s.search.setClearButtonEnabled(True); s.search.setFixedWidth(220); s.search.textChanged.connect(s.set_q); top.addWidget(s.search)
         QShortcut(QKeySequence("Ctrl+F"), cw, activated=lambda: (s.search.setFocus(), s.search.selectAll()))
+        QShortcut(QKeySequence.StandardKey.Undo, cw, activated=s.undo)
         es = QShortcut(QKeySequence("Escape"), s.search, activated=s.search.clear); es.setContext(Qt.ShortcutContext.WidgetShortcut)
         s.tbn = QPushButton(); s.tbn.setObjectName("flt"); s.tmenu = StayMenu(s.tbn); s.tbn.setMenu(s.tmenu); s.tmenu.aboutToShow.connect(s.tag_menu); top.addWidget(s.tbn); top.addSpacing(4)
         s.vbn = QPushButton(); s.vbn.setObjectName("flt"); s.vmenu = QMenu(s.vbn); s.vbn.setMenu(s.vmenu); s.vmenu.aboutToShow.connect(s.view_menu); top.addWidget(s.vbn); top.addSpacing(8)
@@ -2377,23 +2407,28 @@ class Win(QMainWindow):
         s.fp.upd_trash(); s._reindex()
         s.upd_tagbtn(); s.upd_viewbtn(); t = s.tb; s.loading = True; prev = set(s.sel_ids()); cur = t.rid(t.currentRow())
         t.horizontalHeader().viewport().update()   # 정렬 화살표 / 필터 아이콘 다시 그리기
-        t.clearSpans()
-        for r in range(t.rowCount()): t.setItemDelegateForRow(r, None)
-        vs = s.vis(); t.setRowCount(0); fl = s.flatten([x for x in vs if not s.is_done(x)], lambda i: i not in set(s.d["ui"].get("tcol") or [])); act = [e[0] for e in fl]; s.tmeta = {e[0]["id"]: e[1:] for e in fl}; dn = sorted([x for x in vs if s.is_done(x)], key=lambda x: -x.get("done_at", 0))
-        t.setRowCount(len(act) + 1 + len(dn)); s.nact = len(act)
-        rows = list(enumerate(act)) + [(len(act) + 1 + r, x) for r, x in enumerate(dn)]; th = s.d["theme"]; hv = mix(th["accent"], th["bg"], .35); s.rowtint = {}
-        for r, x in rows:
-            c = x.get("color")
-            if c: s.rowtint[r] = (QColor(mix(c, th["bg"], ROWTINT)), QColor(mix(c, hv, ROWTINT + .1)), QColor(c))
-        for r, x in rows: s.fill(r, x)
-        s.sep(len(act), dn)
-        vh = t.verticalHeader(); dh = s.d["ui"]["rowh"]; vh.setDefaultSectionSize(dh); t.setVerticalHeaderLabels([""] * t.rowCount())
-        for r, x in rows: t.setRowHeight(r, max(22, min(300, int(x.get("rowh") or dh))))
-        vh.setSectionResizeMode(len(act), QHeaderView.ResizeMode.Fixed)   # 완료함 구분 행은 높이 고정
-        for r in range(t.rowCount()):
-            it = t.item(r, 1)
-            if it and it.data(Qt.ItemDataRole.UserRole) in prev: t.selectionModel().select(t.model().index(r, 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
-            if cur and it and it.data(Qt.ItemDataRole.UserRole) == cur: t.selectionModel().setCurrentIndex(t.model().index(r, 1), QItemSelectionModel.SelectionFlag.NoUpdate)
+        t.setUpdatesEnabled(False)
+        try:
+            t.clearSpans()
+            for r in range(t.rowCount()): t.setItemDelegateForRow(r, None)
+            vs = s.vis(); t.setRowCount(0); fl = s.flatten([x for x in vs if not s.is_done(x)], lambda i: i not in set(s.d["ui"].get("tcol") or [])); act = [e[0] for e in fl]; s.tmeta = {e[0]["id"]: e[1:] for e in fl}; dn = sorted([x for x in vs if s.is_done(x)], key=lambda x: -x.get("done_at", 0))
+            shown_dn = [] if s.d["ui"].get("donecol") else dn
+            t.setRowCount(len(act) + 1 + len(shown_dn)); s.nact = len(act)
+            rows = list(enumerate(act)) + [(len(act) + 1 + r, x) for r, x in enumerate(shown_dn)]; th = s.d["theme"]; hv = mix(th["accent"], th["bg"], .35); s.rowtint = {}
+            for r, x in rows:
+                c = x.get("color")
+                if c: s.rowtint[r] = (QColor(mix(c, th["bg"], ROWTINT)), QColor(mix(c, hv, ROWTINT + .1)), QColor(c))
+            for r, x in rows: s.fill(r, x)
+            s.sep(len(act), dn)
+            vh = t.verticalHeader(); dh = s.d["ui"]["rowh"]; vh.setDefaultSectionSize(dh); t.setVerticalHeaderLabels([""] * t.rowCount())
+            for r, x in rows: t.setRowHeight(r, max(22, min(300, int(x.get("rowh") or dh))))
+            vh.setSectionResizeMode(len(act), QHeaderView.ResizeMode.Fixed)   # 완료함 구분 행은 높이 고정
+            for r in range(t.rowCount()):
+                it = t.item(r, 1)
+                if it and it.data(Qt.ItemDataRole.UserRole) in prev: t.selectionModel().select(t.model().index(r, 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
+                if cur and it and it.data(Qt.ItemDataRole.UserRole) == cur: t.selectionModel().setCurrentIndex(t.model().index(r, 1), QItemSelectionModel.SelectionFlag.NoUpdate)
+        finally:
+            t.setUpdatesEnabled(True)
         s.loading = False; s.views()
     def sel_ids(s):
         """선택된 작업 id (화면 위→아래 순서, 완료함 구분 행 제외)"""
@@ -2429,7 +2464,9 @@ class Win(QMainWindow):
         if s._sep_del is None: s._sep_del = SepDelegate(t, col)
         else: s._sep_del.col = col
         t.setItemDelegateForRow(r, s._sep_del); w = QWidget(); l = QHBoxLayout(w); l.setContentsMargins(14, 0, 14, 0)
-        b = QLabel(f"{L['done']} ({len(dn)})"); b.setStyleSheet("font-weight:700"); l.addWidget(b); l.addStretch()
+        donecol = bool(s.d["ui"].get("donecol"))
+        b = QPushButton(f"{'▸' if donecol else '▾'}  {L['done']} ({len(dn)})"); b.setObjectName("cell"); b.setStyleSheet("font-weight:700;text-align:left;padding:2px 6px")
+        b.clicked.connect(lambda: (s.d["ui"].__setitem__("donecol", not bool(s.d["ui"].get("donecol"))), s.save(), s.refresh())); l.addWidget(b); l.addStretch()
         ck = QCheckBox(L["selall"]); ck.setChecked(bool(dn) and all(x["id"] in s.dsel for x in dn)); ck.toggled.connect(lambda v: (setattr(s, "dsel", {x["id"] for x in dn} if v else set()), s.refresh())); l.addWidget(ck)
         db = QPushButton(L["delsel"]); db.setObjectName("danger"); db.clicked.connect(lambda: s.delete([i for i in s.dsel if s.T(i)], True, False)); l.addWidget(db); t.setCellWidget(r, 0, w); t.setRowHeight(r, 54)
     # ----- 행 높이
@@ -2474,6 +2511,7 @@ class Win(QMainWindow):
     def sel_rowh(s):
         ids = s.sel_ids()
         if not ids: return
+        s.push_undo()
         x = s.T(ids[0]); r = s.ask_rowh(s.L["rowhsel"].rstrip("…"), x.get("rowh") or s.d["ui"]["rowh"])
         if not r: return
         for i in ids: s.T(i)["rowh"] = r[0]
@@ -2574,12 +2612,14 @@ class Win(QMainWindow):
         if s.loading: return
         x = s.T(it.data(Qt.ItemDataRole.UserRole))
         if not x: return
+        s.push_undo()
         if it.column() == 1: x["name"] = it.text()
         else: x["tags"] = [a.strip() for a in it.text().split(",") if a.strip()]
         s.save(); s.views()
         if s.side.x is x: s.side.show_(x)
     def setf(s, x, k, i):
         if i is None: return
+        s.push_undo()
         was = s.is_done(x); x[k] = i
         if k == "status":
             if s.is_done(x): x["done_at"] = x.get("done_at") if was and x.get("done_at") else time.time()
@@ -2587,9 +2627,15 @@ class Win(QMainWindow):
         s.save(); s.refresh()
         if s.side.x is x: s.side.show_(x)
     def add(s, after=None, **kw):
+        s.push_undo()
         # 새 작업은 현재 태그 필터의 태그를 물려받고, 검색어는 지움 (새 작업이 필터에 가려지지 않도록)
         if s.q: s.q = ""; s._qt.stop(); s.search.blockSignals(True); s.search.clear(); s.search.blockSignals(False)
         if s.d["ui"].get("folder") == TRASH: s.d["ui"]["folder"] = ""; s.fp.sync()
+        if after and s.T(after) and s.d["ui"]["sort"][0] != 0:
+            act = [s.tb.rid(r) for r in range(getattr(s, "nact", 0)) if s.tb.rid(r)]
+            aset = set(act); L0 = s.d["tasks"]; by = {t["id"]: t for t in L0}; slots = [n for n, t in enumerate(L0) if t["id"] in aset]
+            for n, i in zip(slots, act): L0[n] = by[i]
+            s.d["ui"]["sort"] = [0, 1]
         x = dict(id=uuid.uuid4().hex[:8], name="", prio=s.ldef("prio"), status=s.ldef("status"), due="", start="", end="", tags=list(s.d["ui"].get("tagf") or []), memo="", pin=False, done_at=0,
                  folder=s.d["ui"]["folder"], color="", rowh=0, parent=""); L = s.d["tasks"]; s.keep.add(x["id"])   # 열 필터가 걸려 있어도 새 작업은 보이게
         tab = s.d["ui"]["tab"]
@@ -2612,6 +2658,7 @@ class Win(QMainWindow):
     def delete(s, ids, ask=False, cascade=True):
         ids = [i for i in ids if s.T(i)]
         if not ids or (ask and QMessageBox.question(s, "?", s.L["ask"]) != QMessageBox.StandardButton.Yes): return
+        s.push_undo()
         idset = set(ids)
         if cascade: idset |= s.desc(idset)   # 상위 작업을 지우면 하위 작업도 함께 휴지통으로
         else:   # 하위 작업은 남기고 한 단계 위로 올림
@@ -2640,6 +2687,7 @@ class Win(QMainWindow):
         """휴지통 → 원래 폴더의 원래 자리로 복구 (폴더가 지워졌으면 '전체'). 최근에 지운 것부터 되돌려 순서 유지"""
         ids = set(ids); xs = sorted([x for x in s.d["trash"] if x["id"] in ids], key=lambda x: (-x.get("deleted_at", 0), x.get("pos", 0)))
         if not xs: return
+        s.push_undo()
         ok = {f["id"] for f in s.d["folders"]}; L = s.d["tasks"]; used = {t["id"] for t in L}
         for x in xs:
             t = {k: v for k, v in x.items() if k not in ("deleted_at", "pos", "after")}
@@ -2652,16 +2700,19 @@ class Win(QMainWindow):
     def purge(s, ids):
         ids = set(ids) & {x["id"] for x in s.d["trash"]}
         if not ids or QMessageBox.question(s, "?", s.L["askpurge"].format(n=len(ids))) != QMessageBox.StandardButton.Yes: return
+        s.push_undo()
         s.d["trash"] = [x for x in s.d["trash"] if x["id"] not in ids]; s.save(); s.refresh()
     def empty_trash(s):
         n = len(s.d["trash"])
         if not n or QMessageBox.question(s, "?", s.L["askempty"].format(n=n)) != QMessageBox.StandardButton.Yes: return
+        s.push_undo()
         s.d["trash"] = []; s.save(); s.refresh()
     # ----- 테이블 단축키 / 드래그 이동
     def del_sel(s):
         """Delete 키: 선택한 작업 삭제 후 그 자리의 다음 작업을 선택"""
         ids = s.sel_ids()
         if not ids: return
+        s.push_undo()
         if CONFIRM_DELETE and QMessageBox.question(s, "?", s.L["askdel"].format(n=len(set(ids) | s.desc(set(ids))))) != QMessageBox.StandardButton.Yes: return
         id_set = set(ids); rows = [r for r in range(s.tb.rowCount()) if s.tb.rid(r) in id_set]; top = min(rows) if rows else 0
         s.delete(ids)
@@ -2673,6 +2724,7 @@ class Win(QMainWindow):
         """Ctrl+C: 선택 작업을 클립보드에 (앱 전용 형식 + 작업명 텍스트)"""
         xs = [json.loads(json.dumps(s.T(i), ensure_ascii=False)) for i in s.sel_ids() if s.T(i)]
         if not xs: return
+        s.push_undo()
         md = QMimeData(); md.setData(MIME, QByteArray(json.dumps(xs, ensure_ascii=False).encode("utf-8"))); md.setText("\n".join(x["name"] for x in xs))
         QApplication.clipboard().setMimeData(md)
     def paste_tasks(s):
@@ -2688,6 +2740,7 @@ class Win(QMainWindow):
             raw = [dict(name=ln.strip(), tags=tg, folder=fid) for ln in md.text().splitlines() if ln.strip()][:200]
             if raw and s.q: s.q = ""; s._qt.stop(); s.search.blockSignals(True); s.search.clear(); s.search.blockSignals(False)
         if not raw: return
+        s.push_undo()
         used = {t["id"] for t in s.d["tasks"]}; new = []; idmap = {}
         for t in raw:
             x = norm_task(t, used)
@@ -2727,6 +2780,7 @@ class Win(QMainWindow):
         t = s.tb; act = [t.rid(r) for r in range(s.nact)]; sel = set(ids); ids = [i for i in act if i in sel]
         ids = [i for i in ids if not any(s.is_desc(i, j) for j in ids if j != i)]   # 상위 작업과 함께 선택된 하위 작업은 상위 작업을 따라감
         if not ids: return
+        s.push_undo()
         sub = set(ids); inside = lambda i: i in sub or any(s.is_desc(i, j) for j in ids)
         kk = k
         while kk < len(act) and inside(act[kk]): kk += 1   # 자기 자신·자기 하위 작업 사이에 놓으면 그 뒤로
@@ -2807,11 +2861,11 @@ class Win(QMainWindow):
     def add_sub(s, pid): s.add(parent=pid)
     def detach(s, ids):
         """상위 작업에서 분리 → 최상위 작업으로"""
-        n = 0
-        for i in ids:
-            x = s.T(i)
-            if x and x.get("parent"): x["parent"] = ""; n += 1
-        if n: s.save(); s.refresh()
+        xs = [s.T(i) for i in ids if s.T(i) and s.T(i).get("parent")]
+        if not xs: return
+        s.push_undo()
+        for x in xs: x["parent"] = ""
+        s.save(); s.refresh()
     def reparent(s, ids, pid):
         """ids 를 pid 작업의 하위 작업으로 (드래그해서 작업 위에 놓았을 때). 자기 자신·자기 하위 작업 밑으로는 못 감"""
         P = s.T(pid)
@@ -2819,6 +2873,7 @@ class Win(QMainWindow):
         ids = [i for i in ids if s.T(i)]; top = [i for i in ids if not any(s.is_desc(i, j) for j in ids if j != i)]
         top = [i for i in top if i != pid and not s.is_desc(pid, i)]
         if not top: return
+        s.push_undo()
         sub = set(top); fo = P.get("folder", "")
         for i in top: s.T(i)["parent"] = pid
         for i in sub | s.desc(sub): s.T(i)["folder"] = fo
@@ -2865,6 +2920,7 @@ class Win(QMainWindow):
         dl = DateDlg(s, x[k], s.L)
         if dl.exec() and dl.res is not None: s.setd(x, k, dl.res)
     def setd(s, x, k, v):
+        s.push_undo()
         x[k] = v
         if x["start"] and x["end"] and x["end"] < x["start"]: x["end" if k == "start" else "start"] = v
         s.save(); s.refresh()
