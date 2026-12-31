@@ -145,6 +145,9 @@ TR["en"].update(sm_today="Today", sm_over="Overdue", sm_week="Next 7 days", sm_p
 TR["ja"].update(sm_today="今日", sm_over="期限切れ", sm_week="7日以内", sm_pin="ピン留め",
     sum_fmt="合計 {total}  ·  進行 {act}  ·  完了 {done}  ·  期限切れ {over}  ·  今日 {today}", sum_sel="  ·  選択 {n}",
     bulk_sel="{n}件選択", bulk_del="削除")
+TR["ko"].update(cmd_title="빠른 명령 (Ctrl+K)", cmd_ph="명령, 폴더, 뷰 검색…", quick_ph="⚡ 빠른 입력: 작업명 #태그 !우선순위 ^오늘/내일/YYYY-MM-DD  (Enter)", chip_clear="모두 해제")
+TR["en"].update(cmd_title="Command Palette (Ctrl+K)", cmd_ph="Search commands, folders, views…", quick_ph="⚡ Quick add: Task #tag !priority ^today/tomorrow/YYYY-MM-DD  (Enter)", chip_clear="Clear all")
+TR["ja"].update(cmd_title="コマンドパレット (Ctrl+K)", cmd_ph="コマンド・フォルダ・ビューを検索…", quick_ph="⚡ クイック入力: タスク名 #タグ !優先度 ^今日/明日/YYYY-MM-DD  (Enter)", chip_clear="すべて解除")
 DT = dict(bg="#14161b", panel="#1c1f27", fg="#e8eaf0", accent="#7c9cff", font="Segoe UI", size=10, pin=DEFPIN,
           pc=["#ef4444", "#f59e0b", "#3b82f6", "#6b7280"], sc=["#6b7280", "#3b82f6", "#f59e0b", "#22c55e"])
 TKEYS = ("bg", "panel", "fg", "accent")   # 테마가 바꾸는 색 4개 (글꼴·글자 크기·고정핀은 그대로 유지)
@@ -1659,6 +1662,13 @@ class Side(QFrame):
     def edit(s, k, v):
         if not s.x: return
         s.x[k] = [a.strip() for a in v.split(",") if a.strip()] if k == "tags" else v; s.w._edt.start(); s.w.refresh(True)
+        if k == "memo" and s.w.stack.currentIndex() == 0:
+            tid = s.x["id"]; dc, tc = md_chk_count(v)
+            old = s.w.tprog.get(tid, ""); sub = " ".join(p for p in old.split("  ") if p.startswith("↳"))
+            parts = ([sub] if sub else []) + ([f"☑ {dc}/{tc}"] if tc else [])
+            if parts: s.w.tprog[tid] = "  ".join(parts)
+            else: s.w.tprog.pop(tid, None)
+            s.w.tb.viewport().update()
     def colmenu(s):
         if not s.x: return
         m = QMenu(s); s.w.fill_color_menu(m, [s.x["id"]]); m.exec(s.colb.mapToGlobal(QPoint(0, s.colb.height())))
@@ -2057,6 +2067,9 @@ class TaskTable(QTableWidget):
             if e.matches(QKeySequence.StandardKey.Copy): s.w.copy_tasks(); return
             if e.matches(QKeySequence.StandardKey.Paste): s.w.paste_tasks(); return
             if e.key() == Qt.Key.Key_F2: s.w.rename_sel(); return
+            if e.key() == Qt.Key.Key_Space and e.modifiers() == Qt.KeyboardModifier.NoModifier: s.w.toggle_done_sel(); return
+            if e.modifiers() == Qt.KeyboardModifier.AltModifier and e.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+                s.w.nudge_sel(-1 if e.key() == Qt.Key.Key_Up else 1); return
         super().keyPressEvent(e)
 
 
@@ -2076,6 +2089,36 @@ class ViewportFilter(QObject):
         except Exception:
             pass
         return super().eventFilter(obj, event)
+
+
+class CmdDlg(QDialog):
+    """빠른 명령 팔레트 (Ctrl+K)"""
+    def __init__(s, w, cmds):
+        super().__init__(w); s.cmds = cmds; s.res = None
+        s.setWindowTitle(w.L["cmd_title"]); s.resize(440, 340)
+        v = QVBoxLayout(s); v.setContentsMargins(12, 12, 12, 12); v.setSpacing(8)
+        s.le = QLineEdit(); s.le.setPlaceholderText(w.L["cmd_ph"]); v.addWidget(s.le)
+        s.lw = QListWidget(); v.addWidget(s.lw, 1)
+        s.le.textChanged.connect(s.fill); s.le.returnPressed.connect(s.run_cur)
+        s.lw.itemActivated.connect(lambda it: (setattr(s, "res", it.data(Qt.ItemDataRole.UserRole)), s.accept()))
+        s.le.installEventFilter(s); s.fill("")
+    def eventFilter(s, o, e):
+        if o is s.le and e.type() == QEvent.Type.KeyPress and e.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            n = s.lw.count()
+            if n:
+                r = (s.lw.currentRow() + (-1 if e.key() == Qt.Key.Key_Up else 1)) % n
+                s.lw.setCurrentRow(r)
+            return True
+        return super().eventFilter(o, e)
+    def fill(s, q):
+        qs = q.lower().split(); s.lw.clear()
+        for name, fn in s.cmds:
+            if all(w in name.lower() for w in qs):
+                it = QListWidgetItem(name); it.setData(Qt.ItemDataRole.UserRole, fn); s.lw.addItem(it)
+        if s.lw.count(): s.lw.setCurrentRow(0)
+    def run_cur(s):
+        it = s.lw.currentItem()
+        if it: s.res = it.data(Qt.ItemDataRole.UserRole); s.accept()
 
 
 class Win(QMainWindow):
@@ -2408,7 +2451,10 @@ class Win(QMainWindow):
         s.grp.idClicked.connect(s.switch); top.addStretch()
         s.search = QLineEdit(s.q); s.search.setPlaceholderText(L["search"]); s.search.setClearButtonEnabled(True); s.search.setFixedWidth(220); s.search.textChanged.connect(s.set_q); top.addWidget(s.search)
         QShortcut(QKeySequence("Ctrl+F"), cw, activated=lambda: (s.search.setFocus(), s.search.selectAll()))
+        QShortcut(QKeySequence("Ctrl+K"), cw, activated=s.cmd_palette)
         QShortcut(QKeySequence.StandardKey.Undo, cw, activated=s.undo)
+        for ti in range(5):
+            QShortcut(QKeySequence(f"Ctrl+{ti + 1}"), cw, activated=lambda i=ti: s.switch(i))
         es = QShortcut(QKeySequence("Escape"), s.search, activated=s.search.clear); es.setContext(Qt.ShortcutContext.WidgetShortcut)
         s.tbn = QPushButton(); s.tbn.setObjectName("flt"); s.tmenu = StayMenu(s.tbn); s.tbn.setMenu(s.tmenu); s.tmenu.aboutToShow.connect(s.tag_menu); top.addWidget(s.tbn); top.addSpacing(4)
         s.vbn = QPushButton(); s.vbn.setObjectName("flt"); s.vmenu = QMenu(s.vbn); s.vbn.setMenu(s.vmenu); s.vmenu.aboutToShow.connect(s.view_menu); top.addWidget(s.vbn); top.addSpacing(8)
@@ -2416,6 +2462,10 @@ class Win(QMainWindow):
             b = QPushButton(txt); b.setObjectName(ob); b.clicked.connect(fn); top.addWidget(b)
         root.addLayout(top); mid = QHBoxLayout(); mid.setContentsMargins(0, 0, 0, 0); mid.setSpacing(0); root.addLayout(mid, 1); s.fp = FolderPanel(s); mid.addWidget(s.fp)
         host = Host(); mid.addWidget(host, 1); body = QVBoxLayout(host); body.setContentsMargins(14, 0, 0, 18); body.setSpacing(0)
+        s.quick = QLineEdit(); s.quick.setPlaceholderText(L["quick_ph"]); s.quick.setClearButtonEnabled(True)
+        s.quick.returnPressed.connect(s.quick_add); body.addWidget(s.quick); body.addSpacing(6)
+        s.chipbar = QWidget(); s.chiplay = QHBoxLayout(s.chipbar); s.chiplay.setContentsMargins(0, 0, 0, 6); s.chiplay.setSpacing(6)
+        s.chipbar.hide(); body.addWidget(s.chipbar)
         s.stack = QStackedWidget(); body.addWidget(s.stack, 1); s.side = host.side = Side(s, host)
         # 하단 일괄 편집 바 (다중 선택 시 표시) & 상태 요약 바
         s.bulkbar = QFrame(); s.bulkbar.setObjectName("fp"); bl = QHBoxLayout(s.bulkbar); bl.setContentsMargins(10, 6, 10, 6); bl.setSpacing(6)
@@ -2531,10 +2581,12 @@ class Win(QMainWindow):
                 if parts: s.tprog[tx["id"]] = "  ".join(parts)
             shown_dn = [] if s.d["ui"].get("donecol") else dn
             t.setRowCount(len(act) + 1 + len(shown_dn)); s.nact = len(act)
-            rows = list(enumerate(act)) + [(len(act) + 1 + r, x) for r, x in enumerate(shown_dn)]; th = s.d["theme"]; hv = mix(th["accent"], th["bg"], .35); s.rowtint = {}
+            rows = list(enumerate(act)) + [(len(act) + 1 + r, x) for r, x in enumerate(shown_dn)]; th = s.d["theme"]; hv = mix(th["accent"], th["bg"], .35); s.rowtint = {}; tdn = date.today().isoformat()
             for r, x in rows:
                 c = x.get("color")
                 if c: s.rowtint[r] = (QColor(mix(c, th["bg"], ROWTINT)), QColor(mix(c, hv, ROWTINT + .1)), QColor(c))
+                elif s.overdue(x): s.rowtint[r] = (QColor(mix("#ef4444", th["bg"], 0.08)), QColor(mix("#ef4444", hv, 0.16)), QColor("#ef4444"))
+                elif not s.is_done(x) and x.get("due") == tdn: s.rowtint[r] = (QColor(mix(th["accent"], th["bg"], 0.07)), QColor(mix(th["accent"], hv, 0.15)), QColor(th["accent"]))
             for r, x in rows: s.fill(r, x)
             s.sep(len(act), dn)
             vh = t.verticalHeader(); dh = s.d["ui"]["rowh"]; vh.setDefaultSectionSize(dh); t.setVerticalHeaderLabels([""] * t.rowCount())
@@ -2546,7 +2598,91 @@ class Win(QMainWindow):
                 if cur and it and it.data(Qt.ItemDataRole.UserRole) == cur: t.selectionModel().setCurrentIndex(t.model().index(r, 1), QItemSelectionModel.SelectionFlag.NoUpdate)
         finally:
             t.setUpdatesEnabled(True)
-        s.loading = False; s._upd_summary(vs, act, dn); s._upd_bulkbar(); s.views()
+        s.loading = False; s._upd_summary(vs, act, dn); s._upd_bulkbar(); s._upd_chips(); s.views()
+    def _upd_chips(s):
+        if not hasattr(s, "chipbar"): return
+        while s.chiplay.count():
+            it = s.chiplay.takeAt(0)
+            if it.widget(): it.widget().deleteLater()
+        chips = []
+        if s.q.strip():
+            chips.append((f"🔍 {s.q.strip()}  ×", lambda: s.search.clear()))
+        for g in (s.d["ui"].get("tagf") or []):
+            chips.append((f"# {g}  ×", lambda g=g: s.tog_tag(g, False)))
+        for c_k in sorted((s.d["ui"].get("flt") or {}).keys()):
+            cname = s.L["cols"][int(c_k) - 1] if c_k != "0" and 1 <= int(c_k) <= 6 else s.L["fpinh"]
+            chips.append((f"{cname}  ×", lambda c=int(c_k): s.set_flt(c, None)))
+        sk, sd = s.d["ui"]["sort"]
+        if sk in s.COLS:
+            sname = s.L["csort"] if sk == 7 else s.L["cols"][sk - 1]
+            chips.append((f"{sname} {'▲' if sd > 0 else '▼'}  ×", s.clear_sort))
+        s.chipbar.setVisible(bool(chips))
+        if not chips: return
+        for tx, fn in chips:
+            b = QPushButton(tx); b.setObjectName("flt"); b.setStyleSheet("padding:2px 8px;font-size:9pt")
+            b.clicked.connect(lambda _=False, fn=fn: fn()); s.chiplay.addWidget(b)
+        if len(chips) > 1:
+            ca = QPushButton(s.L["chip_clear"]); ca.setObjectName("cell")
+            ca.clicked.connect(lambda: (s.search.clear(), s.set_tagf([]), s.clear_flt(), s.clear_sort()))
+            s.chiplay.addWidget(ca)
+        s.chiplay.addStretch()
+    def toggle_done_sel(s):
+        ids = s.sel_ids()
+        if not ids: return
+        done_id = next((l["id"] for l in s.LB("status") if l.get("done")), None)
+        todo_id = next((l["id"] for l in s.LB("status") if not l.get("done")), None)
+        if not done_id or not todo_id: return
+        xs = [s.T(i) for i in ids if s.T(i)]
+        if not xs: return
+        all_done = all(s.is_done(x) for x in xs)
+        s.bulk_setf(ids, "status", todo_id if all_done else done_id)
+    def nudge_sel(s, delta):
+        ids = s.sel_ids()
+        if not ids: return
+        act = [s.tb.rid(r) for r in range(getattr(s, "nact", 0)) if s.tb.rid(r)]
+        if not act: return
+        idset = set(ids); idxs = [i for i, tid in enumerate(act) if tid in idset]
+        if not idxs: return
+        if delta < 0 and min(idxs) == 0: return
+        if delta > 0 and max(idxs) == len(act) - 1: return
+        k = (min(idxs) - 1) if delta < 0 else (max(idxs) + 2)
+        s.move_tasks(ids, k)
+    def quick_add(s):
+        raw = s.quick.text().strip()
+        if not raw: return
+        tags = list(s.d["ui"].get("tagf") or []); prio = s.ldef("prio"); due = ""; words = []; td = date.today()
+        pmap = {s.lname("prio", l["id"]).replace(" ", "").lower(): l["id"] for l in s.LB("prio")}
+        for idx, l in enumerate(s.LB("prio"), 1): pmap[str(idx)] = l["id"]
+        for tok in raw.split():
+            if tok.startswith("#") and len(tok) > 1:
+                tg = tok[1:]
+                if tg not in tags: tags.append(tg)
+            elif tok.startswith("!") and len(tok) > 1:
+                key = tok[1:].replace(" ", "").lower()
+                if key in pmap: prio = pmap[key]
+                else: words.append(tok)
+            elif tok.startswith("^") and len(tok) > 1:
+                dv = tok[1:].lower()
+                if dv in ("오늘", "today", "今日"): due = td.isoformat()
+                elif dv in ("내일", "tomorrow", "明日"): due = (td + timedelta(1)).isoformat()
+                elif dv in ("모레",): due = (td + timedelta(2)).isoformat()
+                else:
+                    try: due = date.fromisoformat(dv.replace(".", "-")).isoformat()
+                    except Exception: words.append(tok)
+            else:
+                words.append(tok)
+        name = " ".join(words).strip() or raw
+        s.quick.clear()
+        s.add(name=name, tags=tags, prio=prio, due=due)
+    def cmd_palette(s):
+        L = s.L; cmds = [(L["add"], lambda: s.add())]
+        for i, n in enumerate(L["tabs"]): cmds.append((f"{L['view']}: {n}", lambda i=i: s.switch(i)))
+        for fid, nm in [("", L["allf"]), (SM_TODAY, L["sm_today"]), (SM_OVER, L["sm_over"]), (SM_WEEK, L["sm_week"]), (SM_PIN, L["sm_pin"]), (TRASH, L["trash"])]:
+            cmds.append((f"{L['folder']}: {nm}", lambda fid=fid: s.set_folder(fid)))
+        for f in s.d["folders"]: cmds.append((f"{L['folder']}: {f['name']}", lambda fid=f["id"]: s.set_folder(fid)))
+        cmds += [(L["fall0"], s.clear_flt), (L["sclr"], s.clear_sort), (L["sub_exp"], s.t_expand_all), (L["sub_col"], s.t_collapse_all), (L["settings"], s.settings)]
+        dl = CmdDlg(s, cmds)
+        if dl.exec() and dl.res: dl.res()
     def _upd_summary(s, vs=None, act=None, dn=None):
         if not hasattr(s, "sumbar"): return
         if vs is None:
@@ -2820,7 +2956,10 @@ class Win(QMainWindow):
         s.switch(0, False); s.refresh(); s.select(x["id"])
         for r in range(s.tb.rowCount()):
             it = s.tb.item(r, 1)
-            if it and it.data(Qt.ItemDataRole.UserRole) == x["id"]: s.tb.scrollToItem(it); s.tb.editItem(it); break
+            if it and it.data(Qt.ItemDataRole.UserRole) == x["id"]:
+                s.tb.scrollToItem(it)
+                if not kw.get("name"): s.tb.editItem(it)
+                break
     def delete(s, ids, ask=False, cascade=True):
         ids = [i for i in ids if s.T(i)]
         if not ids or (ask and QMessageBox.question(s, "?", s.L["ask"]) != QMessageBox.StandardButton.Yes): return
