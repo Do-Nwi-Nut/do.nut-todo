@@ -23,6 +23,8 @@ from PyQt6.QtWidgets import *
 FILE = os.path.expanduser("~/.todo_pyqt.json")      # 기본 설정/데이터 파일 (설정 창에서 경로 변경 가능)
 PATHS = os.path.expanduser("~/.donut_paths.json")   # 사용자가 지정한 설정/데이터 파일 경로를 기억하는 파일
 TRASH = "__trash__"                                 # 휴지통을 가리키는 특수 폴더 id
+SM_TODAY, SM_OVER, SM_WEEK, SM_PIN = "__today__", "__overdue__", "__week__", "__pin__"
+SMARTS = (SM_TODAY, SM_OVER, SM_WEEK, SM_PIN)       # 가상 스마트 폴더 id
 DEFPIN = "📌"                                       # 기본 고정핀 이모지
 MIME = "application/x-donut-tasks"   # 작업 복사/붙여넣기용 클립보드 형식
 CONFIRM_DELETE = True                 # Delete 키로 삭제할 때 확인 창을 띄울지 여부
@@ -134,6 +136,15 @@ TR["en"].update(sub_add="Add subtask", sub_detach="Detach from parent", sub_of="
     g_subtip="Click a parent task to show its subtasks; click again to hide them\nDouble-click = edit the task")
 TR["ja"].update(sub_add="サブタスクを追加", sub_detach="親タスクから分離", sub_of="親タスク", sub_exp="すべて展開", sub_col="すべて閉じる",
     g_subtip="親タスクをクリックするとサブタスクが展開され、もう一度クリックすると閉じます\nダブルクリック = タスクを編集")
+TR["ko"].update(sm_today="오늘 할 일", sm_over="기한 초과", sm_week="7일 이내 마감", sm_pin="고정됨",
+    sum_fmt="전체 {total}  ·  진행 {act}  ·  완료 {done}  ·  기한 초과 {over}  ·  오늘 {today}", sum_sel="  ·  선택 {n}",
+    bulk_sel="{n}개 선택됨", bulk_del="선택 삭제")
+TR["en"].update(sm_today="Today", sm_over="Overdue", sm_week="Next 7 days", sm_pin="Pinned",
+    sum_fmt="Total {total}  ·  Active {act}  ·  Done {done}  ·  Overdue {over}  ·  Today {today}", sum_sel="  ·  Selected {n}",
+    bulk_sel="{n} selected", bulk_del="Delete")
+TR["ja"].update(sm_today="今日", sm_over="期限切れ", sm_week="7日以内", sm_pin="ピン留め",
+    sum_fmt="合計 {total}  ·  進行 {act}  ·  完了 {done}  ·  期限切れ {over}  ·  今日 {today}", sum_sel="  ·  選択 {n}",
+    bulk_sel="{n}件選択", bulk_del="削除")
 DT = dict(bg="#14161b", panel="#1c1f27", fg="#e8eaf0", accent="#7c9cff", font="Segoe UI", size=10, pin=DEFPIN,
           pc=["#ef4444", "#f59e0b", "#3b82f6", "#6b7280"], sc=["#6b7280", "#3b82f6", "#f59e0b", "#22c55e"])
 TKEYS = ("bg", "panel", "fg", "accent")   # 테마가 바꾸는 색 4개 (글꼴·글자 크기·고정핀은 그대로 유지)
@@ -353,6 +364,22 @@ def has_set(j): return isinstance(j, dict) and (j.get("lang") in TR or clean_the
 def has_data(j): return isinstance(j, dict) and (any(isinstance(j.get(k), list) for k in ("tasks", "folders", "trash")) or isinstance(j.get("labels"), dict))
 # ----- 마크다운
 CHK = re.compile(r"^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\])")
+def md_chk_count(md):
+    if not md or "[" not in md: return 0, 0
+    done = tot = 0; fence = None
+    for ln in md.split("\n"):
+        m = re.match(r"^\s*(```|~~~)", ln)
+        if m:
+            fc = m.group(1)[0]
+            if fence is None: fence = (fc, len(m.group(1)))
+            elif fence[0] == fc and len(m.group(1)) >= fence[1]: fence = None
+            continue
+        if fence: continue
+        mc = CHK.match(ln)
+        if mc:
+            tot += 1
+            if mc.group(2).lower() == "x": done += 1
+    return done, tot
 def toggle_chk(md, n):
     """마크다운 원문에서 n번째 체크박스(- [ ] / - [x])를 뒤집음 (코드 블록 안은 제외)"""
     ls = md.split("\n"); k = 0; fence = None
@@ -440,9 +467,18 @@ class NameDelegate(RowDelegate):
             else: p.drawPolygon(QPolygonF([QPointF(cx - 2.5, cy - 4.5), QPointF(cx - 2.5, cy + 4.5), QPointF(cx + 3.5, cy)]))
             p.restore()
         fg = i.data(Qt.ItemDataRole.ForegroundRole); col = fg.color() if hasattr(fg, "color") else QColor(th["fg"])
-        tr = QRect(x0 + INDENT, r.y(), max(r.right() - x0 - INDENT - 4, 10), r.height())
+        badge = getattr(s.w, "tprog", {}).get(i.data(Qt.ItemDataRole.UserRole), "")
+        bw = 0
+        if badge:
+            bf = QFont(opt.font); bf.setPointSize(max(bf.pointSize() - 2, 7))
+            bw = QFontMetrics(bf).horizontalAdvance(badge) + 12
+        tr = QRect(x0 + INDENT, r.y(), max(r.right() - x0 - INDENT - 4 - bw, 10), r.height())
         p.save(); p.setFont(opt.font); p.setPen(col)
-        p.drawText(tr, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, QFontMetrics(opt.font).elidedText(txt, Qt.TextElideMode.ElideRight, tr.width())); p.restore()
+        p.drawText(tr, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, QFontMetrics(opt.font).elidedText(txt, Qt.TextElideMode.ElideRight, tr.width()))
+        if badge and r.right() - (x0 + INDENT) > bw + 20:
+            p.setFont(bf); p.setPen(QColor(mix(th["fg"], th["bg"], .45)))
+            p.drawText(QRect(r.right() - bw - 4, r.y(), bw, r.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, badge)
+        p.restore()
     def updateEditorGeometry(s, ed, o, i):
         d = i.data(R_DEPTH)
         if d is None: return super().updateEditorGeometry(ed, o, i)
@@ -842,16 +878,33 @@ class CalGrid(Canvas):
             pos = e.position()
             for r, i in s.hits:
                 if r.contains(pos): return s.w.open_task(i)
-            if any(r.contains(pos) for r in s.more): return
+            for r, o in s.more:
+                if r.contains(pos): return s.show_more(o, e.globalPosition().toPoint())
             o = s.dayat(pos)
             if o: iso = date.fromordinal(o).isoformat(); s.w.add(start=iso, end=iso)   # 빈 곳 클릭 → 그 날짜에 새 작업
         except Exception:
             pass
+    def show_more(s, o, gp):
+        w = s.w; hits = []
+        for x in w.vis():
+            r = w.rng(x)
+            if not r: continue
+            a, b = r[0].toordinal(), r[1].toordinal(); due = None
+            if x.get("due"):
+                try: due = date.fromisoformat(x["due"]).toordinal()
+                except Exception: pass
+            if a <= o <= b or due == o: hits.append(x)
+        if not hits: return
+        m = QMenu(s)
+        for x in hits[:30]:
+            act = m.addAction(sw(w.tcol(x), 12), x["name"] or w.L["none"])
+            act.triggered.connect(lambda _=False, tid=x["id"]: w.open_task(tid))
+        m.exec(gp)
     def mouseMoveEvent(s, e):
         try:
             pos = e.position(); o = s.dayat(pos)
             if o != s.hov: s.hov = o; s.update()
-            if any(r.contains(pos) for r, _ in s.hits): s.setCursor(Qt.CursorShape.PointingHandCursor)
+            if any(r.contains(pos) for r, _ in s.hits) or any(r.contains(pos) for r, _ in s.more): s.setCursor(Qt.CursorShape.PointingHandCursor)
             elif o: s.setCursor(Qt.CursorShape.CrossCursor)
             else: s.setCursor(Qt.CursorShape.ArrowCursor)
         except Exception:
@@ -926,7 +979,7 @@ class CalGrid(Canvas):
                 p.setFont(fs)
                 for c in range(7):
                     if more[c]:
-                        rr = QRectF(c * cw + cw - 66, y + 5, 40, 18); p.setPen(mu); p.drawText(rr, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"+{more[c]}"); s.more.append(rr)
+                        rr = QRectF(c * cw + cw - 66, y + 5, 40, 18); p.setPen(mu); p.drawText(rr, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"+{more[c]}"); s.more.append((rr, m + c))
                 p.setFont(f)
             p.restore()
             # 3) 요일 머리글 (고정)
@@ -1190,10 +1243,18 @@ class FolderPanel(QFrame):
     def slide(s, show): s.anim.stop(); s.anim.setStartValue(s._fw); s.anim.setEndValue(s.W if show else 0); s.anim.start()
     def reload(s, edit=None):
         w = s.w; s.busy = True; s.lw.clear(); cur = w.d["ui"]["folder"]; tg = None
-        for fid, name in [("", w.L["allf"])] + [(f["id"], f["name"]) for f in w.d["folders"]]:
+        sm_items = [(SM_TODAY, w.L["sm_today"], eicon("📅")), (SM_OVER, w.L["sm_over"], eicon("🔥")),
+                    (SM_WEEK, w.L["sm_week"], eicon("🗓️")), (SM_PIN, w.L["sm_pin"], eicon(w.pin_e()))]
+        for fid, name in [("", w.L["allf"])]:
+            it = QListWidgetItem(w.ficon_of(fid), name); it.setData(Qt.ItemDataRole.UserRole, fid); s.lw.addItem(it)
+            if fid == cur: tg = it
+        for fid, name, ic in sm_items:
+            it = QListWidgetItem(ic, name); it.setData(Qt.ItemDataRole.UserRole, fid); s.lw.addItem(it)
+            if fid == cur: tg = it
+        for f in w.d["folders"]:
+            fid, name = f["id"], f["name"]
             it = QListWidgetItem(w.ficon_of(fid), name); it.setData(Qt.ItemDataRole.UserRole, fid)
-            if fid: it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEditable)
-            s.lw.addItem(it)
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEditable); s.lw.addItem(it)
             if fid == cur: tg = it
         tg = tg or s.lw.item(0)
         if cur != TRASH: s.lw.setCurrentItem(tg)
@@ -1240,7 +1301,9 @@ class FolderPanel(QFrame):
     def menu(s, pos):
         it = s.lw.itemAt(pos)
         if not it: return
-        fid = it.data(Qt.ItemDataRole.UserRole); L = s.w.L; m = QMenu(s); a = b = None
+        fid = it.data(Qt.ItemDataRole.UserRole); L = s.w.L
+        if fid in SMARTS: return
+        m = QMenu(s); a = b = None
         if fid: a = m.addAction(L["rn"])
         c = m.addAction(L["icon"])
         if fid: b = m.addAction(L["delf"])
@@ -1537,7 +1600,10 @@ class MdEdit(QTextEdit):
 class Side(QFrame):
     W = 340
     def __init__(s, w, host):
-        super().__init__(host); s.w = w; s.x = None; s._off = 0; s.setObjectName("side"); s.hide()
+        super().__init__(host); s.w = w; s.x = None; s._off = 0; s._rsz = None
+        try: s.W = max(280, min(640, int(w.d["ui"].get("sidew", 340) or 340)))
+        except Exception: s.W = 340
+        s.setMouseTracking(True); s.setObjectName("side"); s.hide()
         s.anim = QPropertyAnimation(s, b"off"); s.anim.setDuration(180); s.anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         L = w.L; v = QVBoxLayout(s); v.setContentsMargins(18, 16, 18, 16); v.setSpacing(10)
         hd = QHBoxLayout(); hd.addWidget(QLabel(L["detail"])); hd.addStretch(); cb = QPushButton("✕"); cb.setObjectName("cell"); cb.clicked.connect(s.dismiss); hd.addWidget(cb); v.addLayout(hd)
@@ -1572,6 +1638,24 @@ class Side(QFrame):
         h = s.parentWidget()
         if h is None: return
         s.setGeometry(h.width() - s._off, 0, s.W, h.height()); s.setVisible(s._off > 0)
+    def mousePressEvent(s, e):
+        if e.button() == Qt.MouseButton.LeftButton and e.position().x() <= 7:
+            s._rsz = (e.globalPosition().x(), s.W); e.accept(); return
+        super().mousePressEvent(e)
+    def mouseMoveEvent(s, e):
+        if s._rsz is not None:
+            gx0, w0 = s._rsz; nw = max(280, min(640, int(w0 - (e.globalPosition().x() - gx0))))
+            s.W = nw; s._off = nw; s.place(); e.accept(); return
+        if e.position().x() <= 7: s.setCursor(Qt.CursorShape.SplitHCursor)
+        else: s.unsetCursor()
+        super().mouseMoveEvent(e)
+    def mouseReleaseEvent(s, e):
+        if s._rsz is not None and e.button() == Qt.MouseButton.LeftButton:
+            s._rsz = None; s.w.d["ui"]["sidew"] = s.W; s.w.save(); e.accept(); return
+        super().mouseReleaseEvent(e)
+    def leaveEvent(s, e):
+        if s._rsz is None: s.unsetCursor()
+        super().leaveEvent(e)
     def edit(s, k, v):
         if not s.x: return
         s.x[k] = [a.strip() for a in v.split(",") if a.strip()] if k == "tags" else v; s.w._edt.start(); s.w.refresh(True)
@@ -2000,7 +2084,7 @@ class Win(QMainWindow):
             5: lambda w, t: (t["start"] == "", t["start"]), 6: lambda w, t: nat(",".join(t["tags"])), 7: lambda w, t: w.ckey(t)}
     def __init__(s):
         super().__init__(); s.d = dict(tasks=[], folders=[], trash=[], lang="ko", theme=json.loads(json.dumps(DT)), ui=dict(sort=[0, 1], tab=0, size=[1280, 760], folder="", fold=False, tagf=[], tagand=False, allicon="", trashicon="", rowh=DEFROWH, flt={}), labels=norm_labels(None, DT)); s.dsel = set(); s.loading = False; s.q = ""; s.cal = date.today().replace(day=1)
-        s.keep = set(); s.rowtint = {}; s.tmeta = {}; s._rhb = False; s._id_map = None; s._dirty_views = set(); s._sep_del = None; s._undo = []; s._save_err_shown = False   # keep: 방금 추가/붙여넣은 작업(열 필터에 가려지지 않게) / rowtint: 행 → 색 / _rhb: 행 높이 동기화 중
+        s.keep = set(); s.rowtint = {}; s.tmeta = {}; s.tprog = {}; s._rhb = False; s._id_map = None; s._dirty_views = set(); s._sep_del = None; s._undo = []; s._save_err_shown = False; s._sum_txt = ""   # keep: 방금 추가/붙여넣은 작업(열 필터에 가려지지 않게) / rowtint: 행 → 색 / _rhb: 행 높이 동기화 중
         s._rhs = QTimer(s); s._rhs.setSingleShot(True); s._rhs.setInterval(400); s._rhs.timeout.connect(s.save)   # 행 높이 드래그 후 저장 (지연)
         s._edt = QTimer(s); s._edt.setSingleShot(True); s._edt.setInterval(400); s._edt.timeout.connect(s.save)   # 사이드바 편집 지연 저장
         s._qt = QTimer(s); s._qt.setSingleShot(True); s._qt.setInterval(180); s._qt.timeout.connect(s.refresh)   # 검색어 입력 디바운스
@@ -2119,7 +2203,7 @@ class Win(QMainWindow):
         """불러온 ui 값 검증"""
         ui = s.d["ui"]
         if s.d["lang"] not in TR: s.d["lang"] = "ko"
-        if ui.get("folder", "") not in {f["id"] for f in s.d["folders"]} and ui.get("folder") != TRASH: ui["folder"] = ""
+        if ui.get("folder", "") not in {f["id"] for f in s.d["folders"]} and ui.get("folder") not in (TRASH, *SMARTS): ui["folder"] = ""
         tf = ui.get("tagf"); ui["tagf"] = [g for g in tf if isinstance(g, str)] if isinstance(tf, list) else []
         try: ok = 0 <= int(ui.get("tab", 0) or 0) < len(TR[s.d["lang"]]["tabs"])
         except Exception: ok = False
@@ -2174,8 +2258,18 @@ class Win(QMainWindow):
         """현재 폴더 + 태그 필터 + 검색어를 모두 통과한 작업"""
         ui = s.d["ui"]; f = ui.get("folder", ""); tf = set(ui.get("tagf") or []); an = ui.get("tagand"); qs = s.q.lower().split(); out = []
         if f == TRASH: return out
+        td = date.today(); tdn = td.isoformat()
         for t in s.d["tasks"]:
-            if f and t.get("folder", "") != f: continue
+            if f == SM_TODAY:
+                r = s.rng(t)
+                if s.is_done(t) or not (t.get("due") == tdn or (r and r[0] <= td <= r[1])): continue
+            elif f == SM_OVER:
+                if not s.overdue(t): continue
+            elif f == SM_WEEK:
+                if s.is_done(t) or s.due_cat(t, td) not in ("today", "week"): continue
+            elif f == SM_PIN:
+                if not t.get("pin"): continue
+            elif f and t.get("folder", "") != f: continue
             if tf:
                 tg = set(t["tags"])
                 if (not tf <= tg) if an else not (tf & tg): continue
@@ -2323,6 +2417,16 @@ class Win(QMainWindow):
         root.addLayout(top); mid = QHBoxLayout(); mid.setContentsMargins(0, 0, 0, 0); mid.setSpacing(0); root.addLayout(mid, 1); s.fp = FolderPanel(s); mid.addWidget(s.fp)
         host = Host(); mid.addWidget(host, 1); body = QVBoxLayout(host); body.setContentsMargins(14, 0, 0, 18); body.setSpacing(0)
         s.stack = QStackedWidget(); body.addWidget(s.stack, 1); s.side = host.side = Side(s, host)
+        # 하단 일괄 편집 바 (다중 선택 시 표시) & 상태 요약 바
+        s.bulkbar = QFrame(); s.bulkbar.setObjectName("fp"); bl = QHBoxLayout(s.bulkbar); bl.setContentsMargins(10, 6, 10, 6); bl.setSpacing(6)
+        s.bulklbl = QLabel(); s.bulklbl.setStyleSheet("font-weight:600"); bl.addWidget(s.bulklbl); bl.addSpacing(6)
+        bp = QPushButton(L["cols"][1] + " ▾"); bp.setObjectName("flt"); pm = QMenu(bp); bp.setMenu(pm); pm.aboutToShow.connect(lambda: s._fill_bulk_label(pm, "prio")); bl.addWidget(bp)
+        bs = QPushButton(L["cols"][2] + " ▾"); bs.setObjectName("flt"); sm = QMenu(bs); bs.setMenu(sm); sm.aboutToShow.connect(lambda: s._fill_bulk_label(sm, "status")); bl.addWidget(bs)
+        bf = QPushButton(L["folder"] + " ▾"); bf.setObjectName("flt"); fm_ = QMenu(bf); bf.setMenu(fm_); fm_.aboutToShow.connect(lambda: s._fill_bulk_folder(fm_)); bl.addWidget(bf)
+        bl.addStretch()
+        bd = QPushButton(L["bulk_del"]); bd.setObjectName("danger"); bd.clicked.connect(s.del_sel); bl.addWidget(bd)
+        s.bulkbar.hide(); body.addWidget(s.bulkbar)
+        s.sumbar = QLabel(); s.sumbar.setObjectName("mu"); s.sumbar.setContentsMargins(6, 6, 6, 0); body.addWidget(s.sumbar)
         
         t = s.tb = TaskTable(s, 0, 7); t.setHorizontalHeaderLabels([""] + L["cols"]); t.setShowGrid(False); t.setItemDelegate(RowDelegate(s, t))
         # 행 높이: 표 왼쪽 가장자리(세로 머리글)의 행 경계선을 끌어 조절. 여러 행 선택 후 끌면 함께 / 경계선 더블클릭 = 기본 높이
@@ -2369,6 +2473,7 @@ class Win(QMainWindow):
         s.stack.setCurrentIndex(i)
         s.grp.button(i).setChecked(True)
         s.d["ui"]["tab"] = i
+        if hasattr(s, "bulkbar"): s._upd_bulkbar()
         if upd or i in s._dirty_views:
             QTimer.singleShot(10, s.views)
             if i == 3: QTimer.singleShot(60, s.tlv.to_today)   # 타임라인은 열 때마다 오늘 기준선으로
@@ -2412,6 +2517,18 @@ class Win(QMainWindow):
             t.clearSpans()
             for r in range(t.rowCount()): t.setItemDelegateForRow(r, None)
             vs = s.vis(); t.setRowCount(0); fl = s.flatten([x for x in vs if not s.is_done(x)], lambda i: i not in set(s.d["ui"].get("tcol") or [])); act = [e[0] for e in fl]; s.tmeta = {e[0]["id"]: e[1:] for e in fl}; dn = sorted([x for x in vs if s.is_done(x)], key=lambda x: -x.get("done_at", 0))
+            kids_map = {}
+            for tx in vs:
+                p = tx.get("parent", "")
+                if p: kids_map.setdefault(p, []).append(tx)
+            s.tprog = {}
+            for tx in vs:
+                parts = []
+                ks = kids_map.get(tx["id"])
+                if ks: parts.append(f"↳ {sum(1 for k in ks if s.is_done(k))}/{len(ks)}")
+                dc, tc = md_chk_count(tx.get("memo", ""))
+                if tc: parts.append(f"☑ {dc}/{tc}")
+                if parts: s.tprog[tx["id"]] = "  ".join(parts)
             shown_dn = [] if s.d["ui"].get("donecol") else dn
             t.setRowCount(len(act) + 1 + len(shown_dn)); s.nact = len(act)
             rows = list(enumerate(act)) + [(len(act) + 1 + r, x) for r, x in enumerate(shown_dn)]; th = s.d["theme"]; hv = mix(th["accent"], th["bg"], .35); s.rowtint = {}
@@ -2429,7 +2546,52 @@ class Win(QMainWindow):
                 if cur and it and it.data(Qt.ItemDataRole.UserRole) == cur: t.selectionModel().setCurrentIndex(t.model().index(r, 1), QItemSelectionModel.SelectionFlag.NoUpdate)
         finally:
             t.setUpdatesEnabled(True)
-        s.loading = False; s.views()
+        s.loading = False; s._upd_summary(vs, act, dn); s._upd_bulkbar(); s.views()
+    def _upd_summary(s, vs=None, act=None, dn=None):
+        if not hasattr(s, "sumbar"): return
+        if vs is None:
+            vs = s.vis(); act = [x for x in vs if not s.is_done(x)]; dn = [x for x in vs if s.is_done(x)]
+        tdn = date.today().isoformat()
+        ov = sum(1 for x in act if s.overdue(x))
+        tdc = sum(1 for x in act if tdn in (x.get("due", ""), x.get("start", "")))
+        s._sum_txt = s.L["sum_fmt"].format(total=len(vs), act=len(act), done=len(dn), over=ov, today=tdc)
+        n = len(s.sel_ids()) if s.stack.currentIndex() == 0 else 0
+        s.sumbar.setText(s._sum_txt + (s.L["sum_sel"].format(n=n) if n else ""))
+    def _upd_bulkbar(s):
+        if not hasattr(s, "bulkbar"): return
+        ids = s.sel_ids() if s.stack.currentIndex() == 0 else []
+        on = len(ids) >= 2
+        s.bulkbar.setVisible(on)
+        if on: s.bulklbl.setText(s.L["bulk_sel"].format(n=len(ids)))
+    def _fill_bulk_label(s, m, k):
+        m.clear(); ids = s.sel_ids()
+        for l in s.LB(k):
+            a = m.addAction(sw(l["color"]), s.lname(k, l["id"]))
+            a.triggered.connect(lambda _=False, k=k, v=l["id"], ids=ids: s.bulk_setf(ids, k, v))
+    def _fill_bulk_folder(s, m):
+        m.clear(); ids = s.sel_ids()
+        a = m.addAction(s.ficon_of(""), s.L["allf"]); a.triggered.connect(lambda _=False, ids=ids: s.bulk_folder(ids, ""))
+        for f in s.d["folders"]:
+            a = m.addAction(s.ficon_of(f["id"]), f["name"]); a.triggered.connect(lambda _=False, fid=f["id"], ids=ids: s.bulk_folder(ids, fid))
+    def bulk_setf(s, ids, k, v):
+        xs = [s.T(i) for i in ids if s.T(i)]
+        if not xs: return
+        s.push_undo(); now = time.time()
+        for x in xs:
+            was = s.is_done(x); x[k] = v
+            if k == "status":
+                if s.is_done(x): x["done_at"] = x.get("done_at") if was and x.get("done_at") else now
+                else: x["done_at"] = 0
+        s.save(); s.refresh()
+    def bulk_folder(s, ids, fid):
+        idset = set(ids) | s.desc(set(ids))
+        xs = [s.T(i) for i in idset if s.T(i)]
+        if not xs: return
+        s.push_undo()
+        for x in xs:
+            x["folder"] = fid
+            if x.get("parent") and x["parent"] not in idset: x["parent"] = ""
+        s.save(); s.refresh()
     def sel_ids(s):
         """선택된 작업 id (화면 위→아래 순서, 완료함 구분 행 제외)"""
         return [i for i in (s.tb.rid(r) for r in sorted({x.row() for x in s.tb.selectionModel().selectedRows()})) if i]
@@ -2564,8 +2726,12 @@ class Win(QMainWindow):
     # ----- 동작
     def on_sel(s):
         """선택만으로는 사이드바를 열지 않음. 이미 열려 있으면 선택한 작업으로 내용만 바꿈"""
-        if s.loading or not s.side.x: return
+        if s.loading: return
         ids = s.sel_ids()
+        s._upd_bulkbar()
+        if hasattr(s, "sumbar") and s._sum_txt:
+            s.sumbar.setText(s._sum_txt + (s.L["sum_sel"].format(n=len(ids)) if ids else ""))
+        if not s.side.x: return
         if len(ids) == 1 and s.T(ids[0]) and s.side.x["id"] != ids[0]: s.side.show_(s.T(ids[0]))
     def title_click(s, r, c):
         """테이블에서 제목(작업명) 셀을 클릭했을 때만 사이드바 열기 (Ctrl/Shift 다중 선택 중엔 열지 않음)"""
@@ -2584,7 +2750,7 @@ class Win(QMainWindow):
         f = s.d["ui"].get("folder", ""); out = set()
         if f == TRASH: return []
         for t in s.d["tasks"]:
-            if not f or t.get("folder", "") == f: out.update(t["tags"])
+            if not f or f in SMARTS or t.get("folder", "") == f: out.update(t["tags"])
         return sorted(out, key=nat)
     def tag_menu(s):
         m = s.tmenu; m.clear(); L = s.L; ui = s.d["ui"]; tags = s.all_tags(); sel = [g for g in ui.get("tagf", []) if g in tags]
@@ -2637,7 +2803,7 @@ class Win(QMainWindow):
             for n, i in zip(slots, act): L0[n] = by[i]
             s.d["ui"]["sort"] = [0, 1]
         x = dict(id=uuid.uuid4().hex[:8], name="", prio=s.ldef("prio"), status=s.ldef("status"), due="", start="", end="", tags=list(s.d["ui"].get("tagf") or []), memo="", pin=False, done_at=0,
-                 folder=s.d["ui"]["folder"], color="", rowh=0, parent=""); L = s.d["tasks"]; s.keep.add(x["id"])   # 열 필터가 걸려 있어도 새 작업은 보이게
+                 folder="" if s.d["ui"]["folder"] in SMARTS else s.d["ui"]["folder"], color="", rowh=0, parent=""); L = s.d["tasks"]; s.keep.add(x["id"])   # 열 필터가 걸려 있어도 새 작업은 보이게
         tab = s.d["ui"]["tab"]
         if tab in (1, 2, 3) and not ({"start", "end"} & set(kw)):   # 간트·캘린더·타임라인은 날짜가 있어야 보이므로 오늘(캘린더는 보고 있는 달)로 시작
             td = date.today(); dd = td if (tab != 2 or (td.year, td.month) == (s.cal.year, s.cal.month)) else s.cal; x["start"] = x["end"] = dd.isoformat()
